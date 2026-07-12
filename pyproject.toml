@@ -1,0 +1,28 @@
+[project]
+name = "link-notes"
+version = "0.2.0"
+description = "Batch notes from iOS Shortcuts queue into MWeb Pro with local models."
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "httpx>=0.27.0",
+    "playwright>=1.44.0",
+    "psycopg[binary]>=3.2.0",
+    "python-multipart>=0.0.9",
+    "trafilatura>=2.0.0",
+    "uvicorn>=0.30.0",
+]
+
+[project.scripts]
+link-notes = "link_notes.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+link_notes = ["schema.sql"]

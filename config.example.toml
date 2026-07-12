@@ -1,0 +1,55 @@
+[paths]
+queue_root = "~/Library/Mobile Documents/com~apple~CloudDocs/LinkNotes"
+mweb_root = "~/Documents/MWebInbox"
+
+[ollama]
+base_url = "http://localhost:11434"
+text_model = "qwen3:14b"
+vision_model = "qwen2.5vl:7b"
+embedding_model = "bge-m3"
+request_timeout = 300
+
+[browser]
+headless = true
+profile_dir = "~/.link-notes/browser-profile"
+timeout_ms = 45000
+scroll_steps = 8
+screenshot_full_page = true
+min_visible_text_chars = 80
+
+[telegram]
+enabled = false
+bot_token = ""
+chat_id = ""
+
+[processing]
+page_screenshot_vision = true
+max_page_screenshots = 1
+max_topics_per_capture = 3
+grouping_threshold = 0.78
+
+[remote]
+base_url = "https://notes.example.com"
+worker_token = "replace-with-worker-token"
+worker_id = "personal-mac"
+work_root = "~/.link-notes/work"
+poll_interval = 900
+categories = [
+  "新的知识",
+  "新的知识/认识大脑",
+  "游戏策略",
+  "科学上网",
+  "投资理财",
+  "投资理财/招行谷子地",
+  "投资理财/agent分析",
+  "投资理财/基础理论",
+  "创业笔记",
+  "创业笔记/微SaaS",
+  "比赛记录",
+  "比赛记录/金融大模型竞赛｜2025.06",
+  "新的技能",
+  "新的技能/写作",
+  "自动化",
+  "大模型",
+  "生活健康",
+]

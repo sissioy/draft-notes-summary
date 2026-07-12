@@ -1,0 +1,26 @@
+[paths]
+queue_root = "/private/tmp/link-notes-test/queue"
+mweb_root = "/private/tmp/link-notes-test/mweb"
+
+[ollama]
+base_url = "http://localhost:11434"
+text_model = "qwen3:8b"
+vision_model = "qwen2.5vl:7b"
+request_timeout = 5
+
+[browser]
+headless = true
+profile_dir = "/private/tmp/link-notes-test/browser-profile"
+timeout_ms = 5000
+scroll_steps = 1
+screenshot_full_page = false
+min_visible_text_chars = 10
+
+[telegram]
+enabled = false
+bot_token = ""
+chat_id = ""
+
+[processing]
+page_screenshot_vision = false
+max_page_screenshots = 1

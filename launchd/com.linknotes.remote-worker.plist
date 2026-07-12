@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.linknotes.remote-worker</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/syo/MYWORK/automatic/link-notes/.venv/bin/link-notes</string>
+    <string>--config</string>
+    <string>/Users/syo/MYWORK/automatic/link-notes/config.toml</string>
+    <string>worker</string>
+    <string>--once</string>
+  </array>
+
+  <key>WorkingDirectory</key>
+  <string>/Users/syo/MYWORK/automatic/link-notes</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>900</integer>
+  <key>StandardOutPath</key>
+  <string>/tmp/link-notes-worker.out.log</string>
+  <key>StandardErrorPath</key>
+  <string>/tmp/link-notes-worker.err.log</string>
+</dict>
+</plist>
