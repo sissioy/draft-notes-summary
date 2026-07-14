@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -9,6 +11,9 @@ from pathlib import Path
 from typing import Any
 
 from .config import OllamaConfig
+
+
+logger = logging.getLogger("link_notes.ollama")
 
 
 @dataclass(frozen=True)
@@ -37,7 +42,18 @@ class OllamaClient:
         if not texts:
             return []
         payload = {"model": self.config.embedding_model, "input": texts}
+        started = time.monotonic()
         data = self._request("/api/embed", payload)
+        logger.info(
+            "ollama request completed",
+            extra={
+                "model": self.config.embedding_model,
+                "stage": "embedding",
+                "seconds": time.monotonic() - started,
+                "load_seconds": float(data.get("load_duration", 0)) / 1_000_000_000,
+                "total_seconds": float(data.get("total_duration", 0)) / 1_000_000_000,
+            },
+        )
         embeddings = data.get("embeddings")
         if not isinstance(embeddings, list) or len(embeddings) != len(texts):
             raise RuntimeError("ollama returned invalid embeddings")
@@ -46,6 +62,12 @@ class OllamaClient:
     def describe_image(self, image_path: Path, prompt: str) -> str:
         image = base64.b64encode(image_path.read_bytes()).decode("ascii")
         return self._generate(self.config.vision_model, prompt, images=[image])
+
+    def unload(self, model: str) -> None:
+        self._request(
+            "/api/generate",
+            {"model": model, "prompt": "", "stream": False, "keep_alive": 0},
+        )
 
     def make_note(self, prompt: str) -> NoteDraft:
         text = self.generate_text(prompt)
@@ -77,7 +99,19 @@ class OllamaClient:
         if json_output:
             payload["format"] = "json"
             payload["options"] = {"temperature": 0.2}
+        started = time.monotonic()
         data = self._request("/api/generate", payload)
+        logger.info(
+            "ollama request completed",
+            extra={
+                "model": model,
+                "stage": "vision" if images else "text",
+                "seconds": time.monotonic() - started,
+                "load_seconds": float(data.get("load_duration", 0)) / 1_000_000_000,
+                "eval_seconds": float(data.get("eval_duration", 0)) / 1_000_000_000,
+                "total_seconds": float(data.get("total_duration", 0)) / 1_000_000_000,
+            },
+        )
         return str(data.get("response", "")).strip()
 
     def _request(self, endpoint: str, payload: dict[str, Any]) -> dict[str, Any]:

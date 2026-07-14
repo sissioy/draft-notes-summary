@@ -56,7 +56,7 @@ class BatchBundleWriter:
             if source_lines:
                 text.extend(["", "## 来源", "", *source_lines])
             if image_lines:
-                text.extend(["", "## 原始图片", "", *image_lines])
+                text.extend(["", "## 原始附件", "", *image_lines])
             note_path.write_text("\n".join(text).strip() + "\n", encoding="utf-8")
             relative = note_path.relative_to(root).as_posix()
             note_records.append(
@@ -151,7 +151,10 @@ class BatchBundleWriter:
                 target = media / f"{target.stem}-{len(lines) + 1}{target.suffix}"
             shutil.copy2(source, target)
             relative = target.relative_to(category_folder).as_posix()
-            lines.append(f"![{target.name}]({relative})")
+            if target.suffix.lower() in {".jpg", ".jpeg", ".png", ".webp", ".gif", ".heic"}:
+                lines.append(f"![{target.name}]({relative})")
+            else:
+                lines.append(f"[{target.name}]({relative})")
         return lines
 
 

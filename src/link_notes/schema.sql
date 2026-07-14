@@ -14,13 +14,16 @@ CREATE TABLE IF NOT EXISTS captures (
     telegram_message_id BIGINT NOT NULL,
     media_group_id TEXT,
     mode TEXT CHECK (mode IN ('supplement', 'explain', 'summary')),
-    source_type TEXT NOT NULL CHECK (source_type IN ('url', 'text', 'image', 'mixed')),
+    source_type TEXT NOT NULL CHECK (source_type IN ('url', 'text', 'image', 'file', 'mixed')),
     text_content TEXT NOT NULL DEFAULT '',
     url TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'awaiting_mode',
     created_at TIMESTAMPTZ NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    ready_at TIMESTAMPTZ,
+    mode_prompted_at TIMESTAMPTZ,
     purge_after TIMESTAMPTZ,
+    purged_at TIMESTAMPTZ,
     UNIQUE (telegram_chat_id, telegram_message_id)
 );
 
@@ -49,14 +52,32 @@ CREATE TABLE IF NOT EXISTS batches (
     attempts INTEGER NOT NULL DEFAULT 0,
     lease_until TIMESTAMPTZ,
     worker_id TEXT,
+    lease_id UUID,
+    last_heartbeat_at TIMESTAMPTZ,
+    processing_stage TEXT,
     result_path TEXT,
+    result_sha256 TEXT,
     manifest JSONB,
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     completed_at TIMESTAMPTZ,
     delivered_at TIMESTAMPTZ,
+    delivery_message_id BIGINT,
     imported_at TIMESTAMPTZ,
     delete_after TIMESTAMPTZ
 );
+
+ALTER TABLE captures ADD COLUMN IF NOT EXISTS ready_at TIMESTAMPTZ;
+ALTER TABLE captures ADD COLUMN IF NOT EXISTS mode_prompted_at TIMESTAMPTZ;
+ALTER TABLE captures ADD COLUMN IF NOT EXISTS purged_at TIMESTAMPTZ;
+ALTER TABLE captures DROP CONSTRAINT IF EXISTS captures_source_type_check;
+ALTER TABLE captures ADD CONSTRAINT captures_source_type_check
+CHECK (source_type IN ('url', 'text', 'image', 'file', 'mixed'));
+
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS lease_id UUID;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS last_heartbeat_at TIMESTAMPTZ;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS processing_stage TEXT;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS result_sha256 TEXT;
+ALTER TABLE batches ADD COLUMN IF NOT EXISTS delivery_message_id BIGINT;
 
 CREATE TABLE IF NOT EXISTS batch_captures (
     batch_id TEXT NOT NULL REFERENCES batches(id) ON DELETE CASCADE,

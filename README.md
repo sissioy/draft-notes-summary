@@ -50,7 +50,10 @@ Caddy obtains the HTTPS certificate. The app registers its Telegram webhook duri
 
 ```sh
 curl https://notes.example.com/healthz
+curl https://notes.example.com/readyz
 ```
+
+`healthz` checks the web process. `readyz` also checks PostgreSQL and the storage volume.
 
 The PostgreSQL and file volumes are private Docker volumes. Back up both before upgrading:
 
@@ -92,7 +95,7 @@ cp launchd/com.linknotes.remote-worker.plist ~/Library/LaunchAgents/
 launchctl load ~/Library/LaunchAgents/com.linknotes.remote-worker.plist
 ```
 
-The worker polls every 15 minutes, opens links with a persistent Chromium profile, processes images locally, and uploads only the generated ZIP and manifest to the VPS.
+The worker polls every 15 minutes, opens links with a persistent Chromium profile, processes images locally, and uploads only the generated ZIP and manifest to the VPS. A background heartbeat protects long browser and model operations. Each lease has a unique id, so an expired worker cannot complete or fail a newer attempt.
 
 For a site that requires login, temporarily set `browser.headless = false`, run a manual `/run_now` batch, log in to the opened browser, then restore `headless = true`. The persistent profile is reused by later launchd runs.
 
@@ -119,6 +122,10 @@ Only `TELEGRAM_CHAT_ID` can enqueue data or operate the bot.
 ## Extraction and grouping
 
 Known domains use installed extractors first. Xiaohongshu uses the existing dedicated extractor. Other links use a rendered Playwright page and Trafilatura article extraction. Login walls, captchas, and empty pages are listed in `manual/待人工处理链接.md` instead of being invented by the model.
+
+Supported attachments are common images, text files, and PDFs. HEIC and GIF inputs are normalized before vision processing. Text PDFs are extracted directly; scanned PDFs use local vision for the first ten pages. DOCX, XLSX, PPTX, and unknown formats are preserved in the bundle and listed for manual handling.
+
+The worker unloads the vision, embedding, and text models between processing stages so sequential execution does not leave all three models resident at once.
 
 Each capture becomes one to three topic cards. BGE-M3 finds similar topics only within the same processing mode, and Qwen3 confirms each merge. Related messages can therefore become one note while a genuinely multi-topic source can become multiple notes.
 
@@ -158,3 +165,5 @@ The Telegram and VPS workflow uses `link-notes worker` instead.
 PYTHONPATH=src python3 -m unittest discover -s tests -v
 PYTHONPATH=src python3 -m link_notes.cli --help
 ```
+
+PostgreSQL integration tests run automatically in GitHub Actions. To run them against a local test database, set `TEST_DATABASE_URL` before the unittest command.
