@@ -56,22 +56,38 @@ class Database:
         with self.connect() as conn:
             with conn.transaction():
                 if media_group_id:
-                    existing = conn.execute(
-                        "SELECT id FROM captures WHERE telegram_chat_id = %s AND media_group_id = %s FOR UPDATE",
-                        (chat_id, media_group_id),
+                    capture_id = uuid.uuid4()
+                    row = conn.execute(
+                        """
+                        INSERT INTO captures (
+                            id, telegram_chat_id, telegram_message_id, media_group_id,
+                            source_type, text_content, url, created_at, purge_after
+                        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (telegram_chat_id, media_group_id)
+                        WHERE media_group_id IS NOT NULL
+                        DO UPDATE SET
+                            text_content = CASE
+                                WHEN EXCLUDED.text_content = '' THEN captures.text_content
+                                ELSE EXCLUDED.text_content
+                            END,
+                            url = CASE WHEN EXCLUDED.url = '' THEN captures.url ELSE EXCLUDED.url END,
+                            source_type = 'mixed', updated_at = now(),
+                            purge_after = GREATEST(captures.purge_after, EXCLUDED.purge_after)
+                        RETURNING id
+                        """,
+                        (
+                            capture_id,
+                            chat_id,
+                            message_id,
+                            media_group_id,
+                            source_type,
+                            text,
+                            url,
+                            created_at,
+                            purge_after,
+                        ),
                     ).fetchone()
-                    if existing:
-                        conn.execute(
-                            """
-                            UPDATE captures
-                            SET text_content = CASE WHEN %s = '' THEN text_content ELSE %s END,
-                                url = CASE WHEN %s = '' THEN url ELSE %s END,
-                                source_type = 'mixed', updated_at = now()
-                            WHERE id = %s
-                            """,
-                            (text, text, url, url, existing["id"]),
-                        )
-                        return str(existing["id"]), False
+                    return str(row["id"]), row["id"] == capture_id
                 capture_id = uuid.uuid4()
                 row = conn.execute(
                     """
@@ -134,6 +150,45 @@ class Database:
                 ),
             )
 
+    def has_attachment(self, capture_id: str, telegram_file_id: str) -> bool:
+        with self.connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM attachments WHERE capture_id = %s AND telegram_file_id = %s",
+                (capture_id, telegram_file_id),
+            ).fetchone()
+        return bool(row)
+
+    def mark_capture_ready(self, capture_id: str, delay_seconds: int = 0) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                UPDATE captures
+                SET ready_at = now() + (%s * interval '1 second'), updated_at = now()
+                WHERE id = %s
+                """,
+                (delay_seconds, capture_id),
+            )
+
+    def unprompted_captures(self, limit: int = 10) -> list[str]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id FROM captures
+                WHERE status = 'awaiting_mode' AND mode IS NULL
+                  AND mode_prompted_at IS NULL AND ready_at IS NOT NULL AND purged_at IS NULL
+                ORDER BY created_at LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+        return [str(row["id"]) for row in rows]
+
+    def mark_mode_prompted(self, capture_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "UPDATE captures SET mode_prompted_at = now(), updated_at = now() WHERE id = %s",
+                (capture_id,),
+            )
+
     def set_capture_mode(self, capture_id: str, mode: str) -> bool:
         with self.connect() as conn:
             row = conn.execute(
@@ -168,7 +223,8 @@ class Database:
                 captures = conn.execute(
                     """
                     SELECT id FROM captures
-                    WHERE status = 'pending' AND mode IS NOT NULL AND created_at <= %s
+                    WHERE status = 'pending' AND mode IS NOT NULL
+                      AND ready_at IS NOT NULL AND ready_at <= now() AND created_at <= %s
                     ORDER BY created_at, id
                     FOR UPDATE SKIP LOCKED
                     """,
@@ -196,11 +252,34 @@ class Database:
     def lease_next_batch(self, worker_id: str, lease_minutes: int = 90) -> dict[str, Any] | None:
         with self.connect() as conn:
             with conn.transaction():
+                exhausted = conn.execute(
+                    """
+                    UPDATE batches SET status = 'failed', lease_until = NULL,
+                        processing_stage = 'lease-expired'
+                    WHERE status = 'processing' AND lease_until < now() AND attempts >= 3
+                    RETURNING id
+                    """
+                ).fetchall()
+                for item in exhausted:
+                    conn.execute(
+                        """
+                        INSERT INTO failures (batch_id, stage, error, retryable)
+                        VALUES (%s, 'lease', 'worker lease expired after maximum attempts', false)
+                        """,
+                        (item["id"],),
+                    )
+                    conn.execute(
+                        """
+                        UPDATE captures SET status = 'failed', updated_at = now()
+                        WHERE id IN (SELECT capture_id FROM batch_captures WHERE batch_id = %s)
+                        """,
+                        (item["id"],),
+                    )
                 row = conn.execute(
                     """
                     SELECT * FROM batches
-                    WHERE status = 'pending'
-                       OR (status = 'processing' AND lease_until < now())
+                    WHERE (status = 'pending' AND attempts < 3)
+                       OR (status = 'processing' AND lease_until < now() AND attempts < 3)
                     ORDER BY cutoff_at, created_at
                     FOR UPDATE SKIP LOCKED
                     LIMIT 1
@@ -208,15 +287,18 @@ class Database:
                 ).fetchone()
                 if not row:
                     return None
+                lease_id = uuid.uuid4()
                 leased = conn.execute(
                     """
                     UPDATE batches
                     SET status = 'processing', worker_id = %s,
-                        lease_until = now() + (%s * interval '1 minute')
+                        lease_id = %s, attempts = attempts + 1,
+                        lease_until = now() + (%s * interval '1 minute'),
+                        last_heartbeat_at = now(), processing_stage = 'leased'
                     WHERE id = %s
                     RETURNING *
                     """,
-                    (worker_id, lease_minutes, row["id"]),
+                    (worker_id, lease_id, lease_minutes, row["id"]),
                 ).fetchone()
         return dict(leased)
 
@@ -250,16 +332,25 @@ class Database:
             payload_captures.append(item)
         return {"batch": _jsonable(dict(batch)), "captures": payload_captures}
 
-    def renew_lease(self, batch_id: str, worker_id: str, lease_minutes: int = 90) -> bool:
+    def renew_lease(
+        self,
+        batch_id: str,
+        worker_id: str,
+        lease_id: str,
+        stage: str,
+        lease_minutes: int = 90,
+    ) -> bool:
         with self.connect() as conn:
             row = conn.execute(
                 """
                 UPDATE batches
-                SET lease_until = now() + (%s * interval '1 minute')
+                SET lease_until = now() + (%s * interval '1 minute'),
+                    last_heartbeat_at = now(), processing_stage = %s
                 WHERE id = %s AND status = 'processing' AND worker_id = %s
+                  AND lease_id = %s AND lease_until >= now()
                 RETURNING id
                 """,
-                (lease_minutes, batch_id, worker_id),
+                (lease_minutes, stage[:80], batch_id, worker_id, lease_id),
             ).fetchone()
         return bool(row)
 
@@ -268,18 +359,34 @@ class Database:
             row = conn.execute("SELECT * FROM attachments WHERE id = %s", (attachment_id,)).fetchone()
         return dict(row) if row else None
 
-    def complete_batch(self, batch_id: str, result_path: str, manifest: dict[str, Any]) -> bool:
+    def complete_batch(
+        self,
+        batch_id: str,
+        worker_id: str,
+        lease_id: str,
+        result_path: str,
+        result_sha256: str,
+        manifest: dict[str, Any],
+    ) -> bool:
         with self.connect() as conn:
             with conn.transaction():
                 batch = conn.execute(
                     """
                     UPDATE batches
-                    SET status = 'completed', result_path = %s, manifest = %s,
-                        completed_at = now(), lease_until = NULL
-                    WHERE id = %s AND status = 'processing'
+                    SET status = 'completed', result_path = %s, result_sha256 = %s, manifest = %s,
+                        completed_at = now(), lease_until = NULL, processing_stage = 'completed'
+                    WHERE id = %s AND status = 'processing' AND worker_id = %s
+                      AND lease_id = %s AND lease_until >= now()
                     RETURNING id
                     """,
-                    (result_path, json.dumps(manifest, ensure_ascii=False), batch_id),
+                    (
+                        result_path,
+                        result_sha256,
+                        json.dumps(manifest, ensure_ascii=False),
+                        batch_id,
+                        worker_id,
+                        lease_id,
+                    ),
                 ).fetchone()
                 if not batch:
                     return False
@@ -317,7 +424,15 @@ class Database:
                     )
         return True
 
-    def fail_batch(self, batch_id: str, stage: str, error: str, retryable: bool) -> dict[str, Any] | None:
+    def fail_batch(
+        self,
+        batch_id: str,
+        worker_id: str,
+        lease_id: str,
+        stage: str,
+        error: str,
+        retryable: bool,
+    ) -> dict[str, Any] | None:
         with self.connect() as conn:
             with conn.transaction():
                 batch = conn.execute("SELECT * FROM batches WHERE id = %s FOR UPDATE", (batch_id,)).fetchone()
@@ -325,7 +440,15 @@ class Database:
                     return None
                 if batch["status"] in {"completed", "archived"}:
                     return {"status": str(batch["status"]), "attempts": int(batch["attempts"])}
-                attempts = int(batch["attempts"]) + 1
+                if (
+                    batch["status"] != "processing"
+                    or str(batch.get("worker_id") or "") != worker_id
+                    or str(batch.get("lease_id") or "") != lease_id
+                    or not batch.get("lease_until")
+                    or batch["lease_until"] < datetime.now(batch["lease_until"].tzinfo)
+                ):
+                    return {"status": "lease_lost", "attempts": int(batch["attempts"])}
+                attempts = int(batch["attempts"])
                 retry = retryable and attempts < 3
                 status = "pending" if retry else "failed"
                 conn.execute(
@@ -349,33 +472,47 @@ class Database:
                     )
         return {"status": status, "attempts": attempts}
 
-    def mark_imported(self, batch_id: str, retention_days: int) -> bool:
+    def mark_imported(self, batch_id: str) -> bool:
         with self.connect() as conn:
             row = conn.execute(
                 """
-                UPDATE batches SET status = 'archived', imported_at = now(),
-                    delete_after = now() + (%s * interval '1 day')
+                UPDATE batches SET status = 'archived', imported_at = now()
                 WHERE id = %s AND status = 'completed'
                 RETURNING id
                 """,
-                (retention_days, batch_id),
+                (batch_id,),
             ).fetchone()
         return bool(row)
 
-    def mark_delivered(self, batch_id: str) -> None:
+    def mark_delivered(self, batch_id: str, message_id: int, retention_days: int) -> None:
         with self.connect() as conn:
-            conn.execute("UPDATE batches SET delivered_at = now() WHERE id = %s", (batch_id,))
+            conn.execute(
+                """
+                UPDATE batches SET delivered_at = now(), delivery_message_id = %s,
+                    delete_after = now() + (%s * interval '1 day')
+                WHERE id = %s
+                """,
+                (message_id, retention_days, batch_id),
+            )
 
     def undelivered_results(self) -> list[dict[str, Any]]:
         with self.connect() as conn:
             rows = conn.execute(
                 """
                 SELECT id, result_path FROM batches
-                WHERE status = 'completed' AND result_path IS NOT NULL AND delivered_at IS NULL
+                WHERE status IN ('completed', 'archived')
+                  AND result_path IS NOT NULL AND delivered_at IS NULL
                 ORDER BY completed_at LIMIT 5
                 """
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def referenced_result_paths(self) -> set[str]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT result_path FROM batches WHERE result_path IS NOT NULL"
+            ).fetchall()
+        return {str(row["result_path"]) for row in rows}
 
     def purge_expired(self, now: datetime) -> tuple[list[str], list[str]]:
         with self.connect() as conn:
@@ -383,7 +520,7 @@ class Database:
                 captures = conn.execute(
                     """
                     SELECT id FROM captures
-                    WHERE purge_after < %s AND status IN ('generated', 'manual', 'failed', 'imported')
+                    WHERE purge_after < %s AND purged_at IS NULL
                     FOR UPDATE
                     """,
                     (now,),
@@ -391,6 +528,32 @@ class Database:
                 capture_ids = [row["id"] for row in captures]
                 raw = []
                 if capture_ids:
+                    stale = conn.execute(
+                        """
+                        SELECT id FROM captures
+                        WHERE id = ANY(%s) AND status NOT IN ('generated', 'manual', 'failed', 'imported', 'expired')
+                        """,
+                        (capture_ids,),
+                    ).fetchall()
+                    for item in stale:
+                        conn.execute(
+                            """
+                            INSERT INTO failures (capture_id, stage, error, retryable)
+                            VALUES (%s, 'retention', 'raw content expired before processing completed', false)
+                            """,
+                            (item["id"],),
+                        )
+                        conn.execute(
+                            """
+                            UPDATE batches SET status = 'failed', lease_until = NULL,
+                                processing_stage = 'retention-expired'
+                            WHERE status IN ('pending', 'processing')
+                              AND id IN (
+                                  SELECT batch_id FROM batch_captures WHERE capture_id = %s
+                              )
+                            """,
+                            (item["id"],),
+                        )
                     raw = conn.execute(
                         "SELECT storage_path FROM attachments WHERE capture_id = ANY(%s)",
                         (capture_ids,),
@@ -398,7 +561,12 @@ class Database:
                     conn.execute("DELETE FROM attachments WHERE capture_id = ANY(%s)", (capture_ids,))
                     conn.execute(
                         """
-                        UPDATE captures SET text_content = '', purge_after = NULL, updated_at = now()
+                        UPDATE captures
+                        SET text_content = '', purge_after = NULL, purged_at = now(), updated_at = now(),
+                            status = CASE
+                                WHEN status IN ('generated', 'manual', 'failed', 'imported') THEN status
+                                ELSE 'expired'
+                            END
                         WHERE id = ANY(%s)
                         """,
                         (capture_ids,),
@@ -411,6 +579,35 @@ class Database:
                 if result_ids:
                     conn.execute("UPDATE batches SET result_path = NULL WHERE id = ANY(%s)", (result_ids,))
         return [str(row["storage_path"]) for row in raw], [str(row["result_path"]) for row in results]
+
+    def readiness(self) -> None:
+        with self.connect() as conn:
+            conn.execute("SELECT 1").fetchone()
+
+    def status_summary(self) -> dict[str, Any]:
+        with self.connect() as conn:
+            capture_rows = conn.execute(
+                "SELECT status, count(*) AS count FROM captures GROUP BY status"
+            ).fetchall()
+            current = conn.execute(
+                """
+                SELECT id, worker_id, processing_stage, last_heartbeat_at, lease_until
+                FROM batches WHERE status = 'processing'
+                ORDER BY created_at LIMIT 1
+                """
+            ).fetchone()
+            latest = conn.execute(
+                """
+                SELECT id, status, completed_at, delivered_at, delete_after
+                FROM batches WHERE completed_at IS NOT NULL
+                ORDER BY completed_at DESC LIMIT 1
+                """
+            ).fetchone()
+        return {
+            "captures": {str(row["status"]): int(row["count"]) for row in capture_rows},
+            "current": _jsonable(dict(current)) if current else None,
+            "latest": _jsonable(dict(latest)) if latest else None,
+        }
 
 
 def _jsonable(value: Any) -> Any:

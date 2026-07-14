@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import sys
 
 from .config import load_config
@@ -9,6 +10,7 @@ from .worker import RemoteWorker
 
 
 def main(argv: list[str] | None = None) -> int:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     parser = argparse.ArgumentParser(prog="link-notes")
     parser.add_argument("--config", default=None)
     sub = parser.add_subparsers(dest="command", required=True)
