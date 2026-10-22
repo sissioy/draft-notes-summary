@@ -10,8 +10,9 @@ CATEGORIES = [
 
 MODES = {
     "supplement": "知识补充",
-    "explain": "解释概念",
+    "explain": "概念解释",
     "summary": "总结",
+    "merge_summary": "合并总结",
 }
 
 SOURCE_TYPES = {"url", "text", "image", "mixed"}

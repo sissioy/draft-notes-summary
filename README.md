@@ -1,12 +1,120 @@
 # Link Notes
 
-Telegram collects text, images, files, and links on iOS, iPadOS, and macOS. A small VPS stores the queue in PostgreSQL. A Mac periodically pulls due batches and uses local Ollama models to extract, group, and write MWeb-ready Markdown bundles.
+Link Notes receives batches of text, images, and links from a Feishu custom app bot. The receiver uses Feishu's long connection and does not require a public URL or VPS. A local Playwright browser extracts page text, content images, and public comments. Each message gets a Feishu card for choosing `总结`, `概念解释`, `知识补充`, or `合并总结`. LM Studio handles local vision and embeddings; text uses the configured LM Studio model with DeepSeek V4 Flash as a fallback. Results are written directly to MWebInbox.
 
-Model input is never sent to a cloud model. Telegram and the VPS still receive and store the original captures.
+WeChat Computer Use, Telegram, the VPS service, PostgreSQL, and the remote worker remain available only as legacy rollback paths.
 
-Original message bodies and attachment files are removed after 90 days. Task ids, source URLs, generated-note metadata, and failure records remain for traceability.
+## Feishu setup
 
-## Architecture
+Install the Python app, Playwright, and LM Studio:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+pip install -e .
+python -m playwright install chromium
+cp config.example.toml config.toml
+```
+
+Install the local vision and embedding models with LM Studio's `lms` command:
+
+```sh
+lms get qwen/qwen3-vl-8b --mlx
+lms get https://huggingface.co/lm-kit/bge-m3-gguf --gguf
+lms server start
+```
+
+Set `[paths].mweb_root`, `[mweb].categories`, `[models]`, `[lm_studio]`, `[deepseek]`, and `[chatbot.feishu]` in `config.toml`. The LM Studio model fields must use the API identifiers shown by `lms ls`.
+
+Create a Feishu enterprise custom app:
+
+- Enable the bot capability.
+- Select long connection event delivery.
+- Subscribe to `im.message.receive_v1`.
+- Subscribe to the `card.action.trigger` card callback on the same long connection.
+- Grant `im:message.p2p_msg:readonly`, `im:message:readonly`, and `im:message:send_as_bot`.
+- Publish the app and restrict its availability to the one user who will bind it.
+
+Store credentials in environment variables:
+
+```sh
+export FEISHU_APP_ID=cli_xxx
+export FEISHU_APP_SECRET=xxx
+```
+
+For `launchd`, use the configured local credentials file:
+
+```sh
+mkdir -p ~/.config/link-notes
+printf 'FEISHU_APP_ID=cli_xxx\nFEISHU_APP_SECRET=xxx\n' > ~/.config/link-notes/feishu.env
+chmod 600 ~/.config/link-notes/feishu.env
+```
+
+Do not commit that file. The receiver rejects it unless its mode is exactly `0600`.
+
+DeepSeek is used only for text. Store its key in an environment variable:
+
+```sh
+export DEEPSEEK_API_KEY=sk_xxx
+```
+
+For `launchd`, put `DEEPSEEK_API_KEY=sk_xxx` in `~/.config/link-notes/deepseek.env` and set its mode to `0600`. Raw images, Feishu identities, message IDs, and local paths are never sent to DeepSeek.
+
+Start the one-time binding command, then private-message the bot with an exact `#绑定` message:
+
+```sh
+link-notes bot feishu bind
+```
+
+For a foreground test:
+
+```sh
+link-notes bot feishu run
+link-notes process --watch --interval 5
+```
+
+Send text, images, and links in a private chat, then choose one mode from the returned card. A selection can be changed until the bundle is sealed. `合并总结` forces every message with that selection in the current bundle into one summary note. Commands only apply when the whole message matches:
+
+- `#状态`: show selected and awaiting counts plus the latest task status.
+- `#完成`: seal and enqueue only when every message has a selected mode.
+- `#取消`: cancel the unsealed current bundle.
+
+Each bundle accepts at most 100 messages. Text, rich text, and images are supported. Groups, voice, video, regular files, and merged forwards are ignored or rejected. Images are downloaded immediately to local storage. Resource downloads and message-detail lookups are retryable. Event callbacks only persist incoming events; Playwright and model processing run in the separate processor.
+
+Install and start both user LaunchAgents:
+
+```sh
+link-notes bot service install
+link-notes bot service start
+link-notes bot service status
+```
+
+Stop or remove them with:
+
+```sh
+link-notes bot service stop
+link-notes bot service uninstall
+```
+
+Runtime state is stored below `queue_root/chatbot/feishu/`. Model retry state is stored below `queue_root/retryable/` and `queue_root/models/`. Credentials are never written to queue manifests or logs. Generated notes and copied media are written directly below `[paths].mweb_root`.
+
+Keep the Mac user session and both services online after acceptance testing. This first version does not promise recovery of messages that Feishu does not replay after an offline period.
+
+## Legacy WeChat setup
+
+The repository skill and v1 manifest import remain compatible:
+
+```text
+$wechat-notes 迁移历史
+$wechat-notes 增量处理
+```
+
+```sh
+link-notes ingest-wechat --manifest /absolute/path/manifest.normalized.json
+link-notes process --once
+```
+
+## Legacy Telegram/VPS architecture
 
 ```text
 Telegram -> VPS webhook -> PostgreSQL + file volume

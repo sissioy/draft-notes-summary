@@ -2,11 +2,53 @@
 queue_root = "~/Library/Mobile Documents/com~apple~CloudDocs/LinkNotes"
 mweb_root = "~/Documents/MWebInbox"
 
+[mweb]
+categories = [
+  "新的知识",
+  "新的知识/认识大脑",
+  "游戏策略",
+  "科学上网",
+  "投资理财",
+  "投资理财/招行谷子地",
+  "投资理财/agent分析",
+  "投资理财/基础理论",
+  "创业笔记",
+  "创业笔记/微SaaS",
+  "比赛记录",
+  "比赛记录/金融大模型竞赛｜2025.06",
+  "新的技能",
+  "新的技能/写作",
+  "自动化",
+  "大模型",
+  "生活健康",
+  "未分类",
+]
+
 [ollama]
+# 仅供旧的远程 Worker 回滚路径使用；飞书本地流程使用下方模型配置。
 base_url = "http://localhost:11434"
 text_model = "qwen3:14b"
 vision_model = "qwen2.5vl:7b"
 embedding_model = "bge-m3"
+request_timeout = 300
+
+[models]
+text_provider = "lm_studio"
+fallback_text_provider = "deepseek"
+local_max_seconds = 180
+
+[lm_studio]
+base_url = "http://127.0.0.1:1234/v1"
+text_model = "qwen3.6-27b-claude-opus-reasoning-distill-v2-abliterated-optiq-3.7bpw-mlx"
+vision_model = "qwen/qwen3-vl-8b"
+embedding_model = "text-embedding-bge-m3"
+request_timeout = 300
+
+[deepseek]
+base_url = "https://api.deepseek.com"
+model = "deepseek-v4-flash"
+api_key_env = "DEEPSEEK_API_KEY"
+credentials_file = "~/.config/link-notes/deepseek.env"
 request_timeout = 300
 
 [browser]
@@ -27,6 +69,18 @@ page_screenshot_vision = true
 max_page_screenshots = 1
 max_topics_per_capture = 3
 grouping_threshold = 0.78
+
+[chatbot]
+max_bundle_messages = 100
+max_attachment_bytes = 20971520
+process_on_complete = true
+process_interval_seconds = 5
+
+[chatbot.feishu]
+enabled = true
+app_id_env = "FEISHU_APP_ID"
+app_secret_env = "FEISHU_APP_SECRET"
+credentials_file = "~/.config/link-notes/feishu.env"
 
 [remote]
 base_url = "https://notes.example.com"

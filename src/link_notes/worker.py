@@ -241,6 +241,11 @@ class RemoteWorker:
                             f"网页图片 {image.name}:\n"
                             + self.ollama.describe_image(image, vision_prompt("网页正文图片"))
                         )
+                if page.comments:
+                    parts.append(
+                        "公开评论（未经核验的用户观点）:\n"
+                        + "\n".join(f"- {item}" for item in page.comments)
+                    )
                 if (
                     self.config.processing.page_screenshot_vision
                     and page.metadata.get("source") != "xiaohongshu"

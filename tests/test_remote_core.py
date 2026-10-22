@@ -71,6 +71,7 @@ class RemoteCoreTests(unittest.TestCase):
         self.assertEqual(config.ollama.embedding_model, "bge-m3")
         self.assertEqual(config.processing.max_topics_per_capture, 3)
         self.assertIn("大模型", config.remote.categories)
+        self.assertIn("未分类", config.mweb.categories)
 
     def test_weekly_schedule_catches_up_after_friday(self):
         period = due_period(datetime(2026, 7, 12, 4, tzinfo=UTC), "weekly")

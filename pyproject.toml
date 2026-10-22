@@ -7,6 +7,7 @@ requires-python = ">=3.11"
 dependencies = [
     "fastapi>=0.115.0",
     "httpx>=0.27.0",
+    "lark-oapi>=1.7.1",
     "playwright>=1.44.0",
     "Pillow>=10.4.0",
     "pillow-heif>=0.18.0",

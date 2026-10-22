@@ -3,9 +3,17 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import quote_plus, urljoin, urlparse
 
 from .config import BrowserConfig
-from .xiaohongshu import XiaohongshuExtractor, is_xiaohongshu_url
+from .xiaohongshu import (
+    XiaohongshuExtractor,
+    cookie_header,
+    download_image,
+    image_suffix,
+    is_emoji_image,
+    is_xiaohongshu_url,
+)
 
 
 @dataclass(frozen=True)
@@ -15,6 +23,7 @@ class BrowserResult:
     visible_text: str
     screenshots: list[Path]
     assets: list[Path] = field(default_factory=list)
+    comments: list[str] = field(default_factory=list)
     metadata: dict[str, str] = field(default_factory=dict)
 
 
@@ -61,6 +70,7 @@ class BrowserUseExtractor:
                         visible_text=result.content,
                         screenshots=[result.screenshot] if result.screenshot else [],
                         assets=result.image_paths,
+                        comments=extract_visible_comments(page, result.final_url, result.content),
                         metadata={"source": "xiaohongshu"},
                     )
 
@@ -69,6 +79,8 @@ class BrowserUseExtractor:
                 body_text = normalize_text(page.locator("body").inner_text(timeout=self.config.timeout_ms))
                 visible_text = extract_article_text(page.content(), body_text)
                 screenshots = self._screenshots(page, screenshot_dir)
+                assets = download_page_images(page, self.workspace / "assets" / task_id / "page")
+                comments = extract_visible_comments(page, final_url, f"{title}\n{visible_text}")
             finally:
                 context.close()
 
@@ -82,9 +94,62 @@ class BrowserUseExtractor:
             final_url=final_url,
             visible_text=visible_text,
             screenshots=screenshots,
-            assets=[],
+            assets=assets,
+            comments=comments,
             metadata={},
         )
+
+    def search_official_links(
+        self,
+        query: str,
+        domains: list[str],
+        limit: int = 3,
+    ) -> list[str]:
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError as exc:
+            raise RuntimeError(
+                "playwright is not installed; run: pip install -e . && "
+                "python -m playwright install chromium"
+            ) from exc
+        site_filter = " OR ".join(f"site:{domain}" for domain in domains)
+        search_url = (
+            "https://www.bing.com/search?q="
+            + quote_plus(f"{query} ({site_filter})")
+        )
+        with sync_playwright() as playwright:
+            context = playwright.chromium.launch_persistent_context(
+                user_data_dir=str(self.config.profile_dir),
+                headless=self.config.headless,
+                viewport={"width": 1440, "height": 1200},
+                locale="zh-CN",
+            )
+            try:
+                page = context.new_page()
+                page.goto(
+                    search_url,
+                    wait_until="domcontentloaded",
+                    timeout=self.config.timeout_ms,
+                )
+                hrefs = page.locator("li.b_algo h2 a").evaluate_all(
+                    "(links) => links.map((link) => link.href)"
+                )
+            finally:
+                context.close()
+        result = []
+        for raw in hrefs if isinstance(hrefs, list) else []:
+            url = str(raw)
+            host = urlparse(url).netloc.lower()
+            if not any(
+                host == domain or host.endswith(f".{domain}")
+                for domain in domains
+            ):
+                continue
+            if url not in result:
+                result.append(url)
+            if len(result) >= limit:
+                break
+        return result
 
     def _scroll(self, page) -> None:
         for _ in range(self.config.scroll_steps):
@@ -132,7 +197,114 @@ def looks_blocked(url: str, text: str) -> bool:
         "captcha",
         "verify",
         "access denied",
+        "付费后阅读",
+        "订阅后阅读",
+        "购买后查看",
     ]
     if "xiaohongshu.com" in lowered_url and len(text.strip()) < 120:
         return True
     return any(signal in lowered_text for signal in signals)
+
+
+def download_page_images(page, asset_dir: Path, limit: int = 20) -> list[Path]:
+    try:
+        raw = page.evaluate(
+            """
+            () => {
+              const root = document.querySelector('article, main, [role=main], .rich_media_content, .Post-RichTextContainer') || document.body;
+              return [...root.querySelectorAll('img')].map((img) => ({
+                url: img.currentSrc || img.src || img.getAttribute('data-src') || '',
+                width: img.naturalWidth || img.width || 0,
+                height: img.naturalHeight || img.height || 0
+              }));
+            }
+            """
+        )
+    except Exception:
+        raw = []
+    if not isinstance(raw, list):
+        return []
+
+    urls = []
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        width = int(item.get("width") or 0)
+        height = int(item.get("height") or 0)
+        if not url or is_emoji_image(url):
+            continue
+        if not url.startswith("data:"):
+            url = urljoin(page.url, url)
+        if width and height and (width < 240 or height < 160):
+            continue
+        if url not in urls:
+            urls.append(url)
+        if len(urls) >= limit:
+            break
+
+    paths = []
+    for index, url in enumerate(urls, 1):
+        target = asset_dir / f"image-{index}{image_suffix(url)}"
+        try:
+            download_image(url, target, page.url, cookie_header(page))
+        except Exception:
+            continue
+        if target.is_file() and target.stat().st_size:
+            paths.append(target)
+    return paths
+
+
+def extract_visible_comments(page, url: str, article_text: str, limit: int = 10) -> list[str]:
+    candidates = []
+    for selector in comment_selectors(url):
+        try:
+            values = page.locator(selector).all_inner_texts()
+        except Exception:
+            continue
+        for value in values:
+            text = normalize_text(str(value))
+            if text:
+                candidates.append(text)
+        if len(candidates) >= 50:
+            break
+    return filter_valuable_comments(candidates[:50], article_text, limit)
+
+
+def comment_selectors(url: str) -> list[str]:
+    host = urlparse(url).netloc.lower()
+    if host == "mp.weixin.qq.com" or host.endswith(".weixin.qq.com"):
+        return [".js_comment_content", ".comment_content", ".comment_item .content"]
+    if "xiaohongshu.com" in host or host == "xhslink.com":
+        return [".comment-item .content", ".parent-comment .note-text", "[class*=comment] [class*=content]"]
+    if "zhihu.com" in host:
+        return [".CommentItemV2 .RichText", ".CommentItem .RichText", "[class*=CommentItem] [class*=RichText]"]
+    if "bilibili.com" in host or host == "b23.tv":
+        return [".reply-item .reply-content", ".root-reply .reply-content", ".sub-reply-content"]
+    return ["[data-testid*=comment]", "article [class*=comment-content]", "[class*=comment-body]"]
+
+
+def filter_valuable_comments(comments: list[str], article_text: str, limit: int = 10) -> list[str]:
+    article = normalize_text(article_text).lower()
+    signals = ["因为", "但是", "例如", "数据", "方法", "建议", "实际", "原因", "区别", "补充", "纠正", "反例", "风险", "步骤", "如果"]
+    spam = ["加微信", "私信我", "关注我", "点我主页", "推广", "返现", "http://", "https://"]
+    scored = []
+    seen = set()
+    for index, raw in enumerate(comments):
+        text = normalize_text(raw)
+        key = re.sub(r"\s+", "", text).lower()
+        if key in seen or not re.search(r"[A-Za-z0-9\u4e00-\u9fff]", text):
+            continue
+        seen.add(key)
+        if len(key) < 8 or any(value in key for value in spam):
+            continue
+        score = min(len(key), 160) / 40
+        score += sum(1 for value in signals if value in text)
+        if re.search(r"\d", text):
+            score += 1
+        words = re.findall(r"[A-Za-z0-9]{3,}|[\u4e00-\u9fff]{2,6}", text)
+        if any(word.lower() in article for word in words[:20]):
+            score += 1
+        scored.append((score, -index, text[:1000]))
+    scored.sort(reverse=True)
+    return [text for _, _, text in scored[:limit]]
